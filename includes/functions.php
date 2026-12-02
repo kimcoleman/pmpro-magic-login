@@ -284,9 +284,10 @@ function pmpro_ml_process_form_submission() {
 }
 
 /**
- * Generate a 30-character HMAC-SHA256 login token and store it in user meta.
+ * Generate a 30-character HMAC-SHA256 login token and store its hash in user meta.
  *
  * @since 1.0
+ * @since 1.0.5 Only a SHA-256 hash of the token is stored, so the stored value can't be used to log in.
  *
  * @param int $user_id WordPress user ID.
  * @return string The generated token, or empty string on failure.
@@ -300,7 +301,7 @@ function pmpro_login_generate_login_token( $user_id ) {
 	$login_token   = substr( hash_hmac( 'sha256', $code, (string) $user_id ), 0, 30 );
 	$login_expires = time() + ( 15 * MINUTE_IN_SECONDS );
 
-	update_user_meta( $user_id, 'pmpro_magic_login_token', $login_token );
+	update_user_meta( $user_id, 'pmpro_magic_login_token', hash( 'sha256', $login_token ) );
 	update_user_meta( $user_id, 'pmpro_magic_login_expires', $login_expires );
 
 	return $login_token;
@@ -349,9 +350,12 @@ function pmpro_ml_authenticate_via_token() {
 		wp_die( esc_html__( 'Invalid login link.', 'pmpro-magic-login' ), '', array( 'response' => 403 ) );
 	}
 
+	// Only a hash of the token is stored, so look the user up by the hash.
+	$token_hash = hash( 'sha256', $token );
+
 	$user_query = new WP_User_Query( array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- querying by indexed token meta is required for token-based auth.
 		'meta_key'    => 'pmpro_magic_login_token', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
-		'meta_value'  => $token, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+		'meta_value'  => $token_hash, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 		'number'      => 1,
 		'count_total' => false,
 	) );
@@ -364,8 +368,8 @@ function pmpro_ml_authenticate_via_token() {
 	$user    = $users[0];
 	$user_id = $user->ID;
 
-	// Confirm the stored token matches exactly. The database comparison may ignore case or trailing spaces.
-	if ( ! hash_equals( (string) get_user_meta( $user_id, 'pmpro_magic_login_token', true ), $token ) ) {
+	// Confirm the stored hash matches exactly. The database comparison may ignore case or trailing spaces.
+	if ( ! hash_equals( (string) get_user_meta( $user_id, 'pmpro_magic_login_token', true ), $token_hash ) ) {
 		wp_die( esc_html__( 'Invalid login link.', 'pmpro-magic-login' ), '', array( 'response' => 403 ) );
 	}
 
@@ -589,3 +593,146 @@ function pmpro_ml_cleanup_expired_tokens() {
 	}
 }
 add_action( 'pmpro_schedule_quarter_hourly', 'pmpro_ml_cleanup_expired_tokens' );
+
+/**
+ * Don't log login link emails.
+ *
+ * The email body holds a working login token, and the PMPro email log can be read by
+ * any user with the pmpro_reports capability, not just admins.
+ *
+ * Runs late so a site that logs every email (a `__return_true` callback) can't turn it back on.
+ *
+ * @since 1.0.5
+ *
+ * @param bool  $should_log Whether to log this email.
+ * @param array $email_data Basic email data, including the template slug.
+ * @return bool
+ */
+function pmpro_ml_should_log_email( $should_log, $email_data ) {
+	if ( ! empty( $email_data['template'] ) && 'login_link' === $email_data['template'] ) {
+		return false;
+	}
+	return $should_log;
+}
+add_filter( 'pmpro_should_log_email', 'pmpro_ml_should_log_email', 99, 2 );
+
+/**
+ * Ignore the To, CC and BCC template settings for login link emails.
+ *
+ * A login link logs in whoever opens it, so it should only ever go to the account it is for.
+ *
+ * @since 1.0.5
+ *
+ * @return string An empty string, so PMPro sends to the account owner only.
+ */
+function pmpro_ml_ignore_login_link_recipients() {
+	return '';
+}
+add_filter( 'pre_option_pmpro_email_login_link_to', 'pmpro_ml_ignore_login_link_recipients' );
+add_filter( 'pre_option_pmpro_email_login_link_cc', 'pmpro_ml_ignore_login_link_recipients' );
+add_filter( 'pre_option_pmpro_email_login_link_bcc', 'pmpro_ml_ignore_login_link_recipients' );
+
+/**
+ * Only let administrators save the Login Link email template.
+ *
+ * Other roles with the pmpro_emailtemplates capability could otherwise edit the body
+ * to send the login link somewhere else (for example, in an image URL).
+ *
+ * This assumes PMPro's save_template_data AJAX request is the only way to save
+ * email templates. If PMPro adds another way, this check will need to cover it too.
+ *
+ * @since 1.0.5
+ *
+ * @return void
+ */
+function pmpro_ml_restrict_login_link_template_save() {
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only denies the request; PMPro checks the nonce before saving.
+	$template = isset( $_REQUEST['template'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['template'] ) ) : '';
+	if ( 'login_link' === $template && ! current_user_can( 'manage_options' ) ) {
+		wp_die( esc_html__( 'Only administrators can edit the Login Link email template.', 'pmpro-magic-login' ) );
+	}
+}
+add_action( 'wp_ajax_pmpro_email_templates_save_template_data', 'pmpro_ml_restrict_login_link_template_save', 1 );
+
+/**
+ * Put the login link into the email body, then take it out of the email variables.
+ *
+ * PMPro adds the email header and footer after this runs, then fills in variables
+ * again. With the login link no longer available as a variable, only the Login Link
+ * template body (which only administrators can edit) can include it. In the header
+ * and footer, the variable shows the regular login page URL, as in every other email.
+ *
+ * @since 1.0.5
+ *
+ * @param PMProEmail $email The email being sent.
+ * @return PMProEmail
+ */
+function pmpro_ml_limit_login_link_to_email_body( $email ) {
+	if ( empty( $email->template ) || 'login_link' !== $email->template || ! is_array( $email->data ) || empty( $email->data['login_link'] ) ) {
+		return $email;
+	}
+
+	// PMPro has already filled in !!login_link!! in the body. Fill in {{ login_link }} here too.
+	$login_link  = $email->data['login_link'];
+	$email->body = preg_replace_callback(
+		'/\{\{\s*login_link\s*\}\}/',
+		function () use ( $login_link ) {
+			return $login_link;
+		},
+		$email->body
+	);
+
+	$email->data['login_link'] = ! empty( $email->data['login_url'] ) ? $email->data['login_url'] : wp_login_url();
+
+	// PMPro has also already filled in !!login_link!! in the subject. Keep the login link out of the subject.
+	$email->subject = str_replace( $login_link, $email->data['login_link'], $email->subject );
+
+	return $email;
+}
+add_filter( 'pmpro_email_filter', 'pmpro_ml_limit_login_link_to_email_body' );
+
+/**
+ * Mark the login link user meta as protected.
+ *
+ * WordPress and some plugins check this before showing or editing a user's meta.
+ * PMPro's email variables don't, which is why only a hash of the token is stored.
+ *
+ * @since 1.0.5
+ *
+ * @param bool   $protected Whether the meta key is protected.
+ * @param string $meta_key  The meta key.
+ * @param string $meta_type The type of object the meta is for, such as post or user.
+ * @return bool
+ */
+function pmpro_ml_is_protected_meta( $protected, $meta_key, $meta_type ) {
+	if ( 'user' === $meta_type && in_array( $meta_key, array( 'pmpro_magic_login_token', 'pmpro_magic_login_expires', 'pmpro_magic_login_browser' ), true ) ) {
+		return true;
+	}
+	return $protected;
+}
+add_filter( 'is_protected_meta', 'pmpro_ml_is_protected_meta', 10, 3 );
+
+/**
+ * Reset the Login Link email template once when updating to 1.0.5.
+ *
+ * Before 1.0.5, any role that could edit email templates could save the Login Link
+ * template's subject, body and recipients. Those saved settings are removed so the
+ * email goes back to its defaults. Administrators can customize it again.
+ *
+ * @since 1.0.5
+ *
+ * @return void
+ */
+function pmpro_ml_reset_login_link_template() {
+	if ( get_option( 'pmpro_magic_login_template_reset' ) ) {
+		return;
+	}
+
+	foreach ( array( 'subject', 'body', 'to', 'cc', 'bcc' ) as $setting ) {
+		delete_option( 'pmpro_email_login_link_' . $setting );
+	}
+	delete_transient( 'pmproet_login_link' );
+
+	update_option( 'pmpro_magic_login_template_reset', 1 );
+}
+add_action( 'init', 'pmpro_ml_reset_login_link_template' );

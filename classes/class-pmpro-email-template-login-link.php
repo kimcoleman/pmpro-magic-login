@@ -82,7 +82,7 @@ if ( class_exists( 'PMPro_Email_Template' ) ) {
 		 * @return string
 		 */
 		public static function get_template_description() {
-			return esc_html__( 'Sends a one-time login token for quick and secure sign-in. Please note the !!login_link!! variable is required in order for this email to work properly.', 'pmpro-magic-login' );
+			return esc_html__( 'Sends a one-time login token for quick and secure sign-in. Please note the !!login_link!! variable is required in order for this email to work properly. For security, this email is only sent to the account owner (To, CC and BCC settings are ignored), it is not saved in the email log, and only administrators can edit it.', 'pmpro-magic-login' );
 		}
 
 		/**
