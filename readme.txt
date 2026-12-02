@@ -4,7 +4,7 @@ Tags: paid memberships pro, pmpro, magic link, passwordless login
 Requires at least: 5.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.4
+Stable tag: 1.0.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,6 +21,13 @@ PMPro Magic Login extends Paid Memberships Pro to allow members to log in using 
 3. Paid Memberships Pro must be installed and activated.
 
 == Changelog ==
+
+= 1.0.5 - 2026-12-02 =
+* SECURITY: Login link emails are no longer saved in the email log. #11 (@dparker1005, @kta1kri)
+* SECURITY: Login link emails now go only to the account owner and ignore the Login Link template's To, CC and BCC settings. #11 (@dparker1005, @kta1kri)
+* SECURITY: Only administrators can now edit the Login Link email template. Any saved changes to the template are reset once on update. #11 (@dparker1005)
+* SECURITY: Login tokens are now stored as a hash. Login links sent before updating will need to be requested again. #11 (@dparker1005)
+* SECURITY: The login link is now only included in the Login Link email body, not in its subject, header or footer. #11 (@dparker1005)
 
 = 1.0.4 - 2026-11-23 =
 * SECURITY: Login Link test emails no longer include a working login link for the admin sending the test. #6 (@dparker1005)
